@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="fr" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>P2P Chess - WebRTC via PeerJS</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PeerJS Client Library -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- FontAwesome for UI Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            boardLight: '#eeeed2',
+            boardDark: '#769656',
+            boardSelect: '#baca44',
+            boardTarget: 'rgba(20, 85, 30, 0.4)'
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    .chess-piece {
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: grab;
+      filter: drop-shadow(0 2px 3px rgba(0,0,0,0.35));
+    }
+    .chess-piece:active {
+      cursor: grabbing;
+    }
+    /* Square hover highlight */
+    .square-hover:hover {
+      filter: brightness(1.05);
+    }
+    /* Custom scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #1f2937;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #4b5563;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans selection:bg-indigo-500 selection:text-white">
+
+  <!-- Header / Top Bar -->
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-50 px-4 py-3 shadow-md">
+    <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center space-x-3">
+        <div class="bg-indigo-600 text-white p-2.5 rounded-xl shadow-lg shadow-indigo-600/30 flex items-center justify-center">
+          <i class="fa-solid fa-chess-knight text-xl"></i>
+        </div>
+        <div>
+          <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
+            P2P Chess
+            <span class="text-xs px-2 py-0.5 rounded-full bg-indigo-900/60 text-indigo-300 border border-indigo-700/50">Serverless WebRTC</span>
+          </h1>
+          <p class="text-xs text-slate-400">Échange direct navigateur à navigateur via PeerJS DataChannel</p>
+        </div>
+      </div>
+
+      <!-- Connection Status Badge -->
+      <div class="flex items-center gap-3">
+        <div id="statusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold bg-amber-950/40 border-amber-800/60 text-amber-300">
+          <span class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping"></span>
+          <span id="statusText">Initialisation de PeerJS...</span>
+        </div>
+        <button id="resetGameBtn" class="hidden px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 border border-slate-700 transition" title="Nouvelle partie">
+          <i class="fa-solid fa-rotate-right mr-1"></i> Remettre à zéro
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Notification Banner / Toast area -->
+  <div id="alertBanner" class="hidden bg-indigo-950/80 border-b border-indigo-800 text-indigo-200 px-4 py-2 text-xs text-center transition">
+    <span id="alertMessage">Notification</span>
+  </div>
+
+  <!-- Main Content Layout -->
+  <main class="flex-1 max-w-6xl w-full mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    
+    <!-- Left Column: Chess Board & Game Status -->
+    <section class="lg:col-span-8 flex flex-col items-center">
+      
+      <!-- Opponent Info Bar -->
+      <div class="w-full max-w-[560px] flex items-center justify-between mb-2 px-3 py-2 bg-slate-900/70 border border-slate-800/80 rounded-xl">
+        <div class="flex items-center gap-2.5">
+          <div id="opponentAvatar" class="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center font-bold text-sm text-slate-300">
+            ?
+          </div>
+          <div>
+            <div id="opponentName" class="text-sm font-semibold text-slate-200">Adversaire en attente</div>
+            <div id="opponentColorBadge" class="text-xs text-slate-400">Couleur non attribuée</div>
+          </div>
+        </div>
+        <div id="opponentCaptures" class="text-xs text-slate-400 font-mono tracking-wider flex gap-1"></div>
+      </div>
+
+      <!-- Chess Board Container -->
+      <div class="relative w-full max-w-[560px] aspect-square rounded-2xl overflow-hidden shadow-2xl border-4 border-slate-800 bg-slate-900">
+        <div id="board" class="w-full h-full grid grid-cols-8 grid-rows-8 select-none">
+          <!-- 64 Squares generated dynamically in JS -->
+        </div>
+
+        <!-- Waiting Screen Overlay (Shown until connected) -->
+        <div id="connectionOverlay" class="absolute inset-0 bg-slate-950/90 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center z-20">
+          <div class="p-4 rounded-2xl bg-indigo-950/40 border border-indigo-800/50 mb-4 text-indigo-400">
+            <i class="fa-solid fa-satellite-dish text-4xl animate-pulse"></i>
+          </div>
+          <h2 id="overlayTitle" class="text-xl font-bold text-white mb-2">Partie hébergée !</h2>
+          <p id="overlaySub" class="text-sm text-slate-300 max-w-md mb-6 leading-relaxed">
+            Pour démarrer la partie en P2P direct, partagez ce lien à votre adversaire. Dès qu'il l'ouvrira, la liaison WebRTC s'établira sans intermédiaire.
+          </p>
+          
+          <div id="shareLinkContainer" class="w-full max-w-md flex flex-col gap-3">
+            <div class="flex items-center bg-slate-900 border border-slate-700 rounded-xl overflow-hidden p-1 focus-within:border-indigo-500">
+              <input id="shareLinkInput" type="text" readonly class="bg-transparent text-xs text-slate-300 px-3 py-2 w-full outline-none select-all font-mono">
+              <button id="copyLinkBtn" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition flex items-center gap-1.5 shadow-sm">
+                <i class="fa-regular fa-copy"></i>
+                <span>Copier</span>
+              </button>
+            </div>
+            <p class="text-[11px] text-slate-400">
+              <i class="fa-solid fa-lock mr-1 text-emerald-400"></i> Les coups voyageront directement de navigateur à navigateur en P2P chiffré.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Player Info Bar (Bottom) -->
+      <div class="w-full max-w-[560px] flex items-center justify-between mt-2 px-3 py-2 bg-slate-900/70 border border-slate-800/80 rounded-xl">
+        <div class="flex items-center gap-2.5">
+          <div id="playerAvatar" class="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shadow">
+            Moi
+          </div>
+          <div>
+            <div class="text-sm font-semibold text-slate-200">Vous</div>
+            <div id="playerColorBadge" class="text-xs text-indigo-300 font-medium">Blancs (Trait aux Blancs)</div>
+          </div>
+        </div>
+        <div id="playerCaptures" class="text-xs text-slate-400 font-mono tracking-wider flex gap-1"></div>
+      </div>
+      
+      <!-- Current Turn Indicator -->
+      <div id="turnNotice" class="mt-3 px-4 py-1.5 rounded-full bg-slate-800/80 border border-slate-700/60 text-xs font-medium text-slate-300">
+        En attente de connexion...
+      </div>
+    </section>
+
+    <!-- Right Column: Sidebar (Connection Details, Logs & P2P Live Chat) -->
+    <aside class="lg:col-span-4 flex flex-col gap-4 w-full">
+      
+      <!-- Role / Network Details Box -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-sm">
+        <h3 class="text-xs uppercase tracking-wider font-semibold text-slate-400 mb-3 flex items-center gap-2">
+          <i class="fa-solid fa-network-wired text-indigo-400"></i>
+          Détails WebRTC
+        </h3>
+        
+        <div class="space-y-2 text-xs">
+          <div class="flex justify-between py-1 border-b border-slate-800">
+            <span class="text-slate-400">Votre rôle :</span>
+            <span id="roleLabel" class="font-semibold text-slate-200">Hôte (Blancs)</span>
+          </div>
+          <div class="flex justify-between py-1 border-b border-slate-800 items-center">
+            <span class="text-slate-400">Votre Peer ID :</span>
+            <span id="myPeerIdDisplay" class="font-mono text-[11px] text-indigo-400 bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-900 truncate max-w-[170px]" title="Peer ID">
+              En attente...
+            </span>
+          </div>
+          <div class="flex justify-between py-1 items-center">
+            <span class="text-slate-400">Canal P2P :</span>
+            <span id="channelStatus" class="text-amber-400 font-medium">Non initialisé</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Move History -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-sm">
+        <h3 class="text-xs uppercase tracking-wider font-semibold text-slate-400 mb-2 flex items-center justify-between">
+          <span><i class="fa-solid fa-list-ol text-indigo-400 mr-2"></i>Historique des coups</span>
+          <span id="moveCountBadge" class="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded">0 coups</span>
+        </h3>
+        <div id="movesList" class="h-28 overflow-y-auto space-y-1 font-mono text-xs pr-1 text-slate-300">
+          <div class="text-slate-500 italic text-[11px] text-center py-4">Aucun coup joué</div>
+        </div>
+      </div>
+
+      <!-- Real-Time P2P Chat -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col h-72">
+        <h3 class="text-xs uppercase tracking-wider font-semibold text-slate-400 mb-2 flex items-center gap-2">
+          <i class="fa-solid fa-comments text-indigo-400"></i>
+          Chat P2P Direct
+        </h3>
+        
+        <div id="chatMessages" class="flex-1 overflow-y-auto space-y-2 pr-1 text-xs mb-3">
+          <div class="bg-slate-950/60 border border-slate-800/80 text-slate-400 p-2 rounded-lg text-center text-[11px]">
+            Les messages transitent directement sans passer par un serveur applicatif.
+          </div>
+        </div>
+
+        <form id="chatForm" class="flex gap-2 mt-auto">
+          <input id="chatInput" type="text" placeholder="Envoyer un message P2P..." disabled
+                 class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 disabled:opacity-50">
+          <button id="sendChatBtn" type="submit" disabled
+                  class="bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:opacity-50 text-white px-3 py-2 rounded-xl transition text-xs font-semibold shadow">
+            <i class="fa-solid fa-paper-plane"></i>
+          </button>
+        </form>
+      </div>
+
+    </aside>
+
+  </main>
+
+  <!-- Standard Chess Logic & PeerJS Client Script -->
+  <script>
+    /* ==========================================================================
+       1. PIÈCES ET LOGIQUE DE BASE DES ÉCHECS
+       ========================================================================== */
+    // Représentation des pièces Unicode
+    const PIECES = {
+      'wP': '♙', 'wR': '♖', 'wN': '♘', 'wB': '♗', 'wQ': '♕', 'wK': '♔',
+      'bP': '♟', 'bR': '♜', 'bN': '♞', 'bB': '♝', 'bQ': '♛', 'bK': '♚'
+    };
+
+    // Position initiale d'un échiquier (tableau 8x8)
+    function getInitialBoard() {
+      return [
+        ['bR', 'bN', 'bB', 'bQ', 'bK', 'bB', 'bN', 'bR'],
+        ['bP', 'bP', 'bP', 'bP', 'bP', 'bP', 'bP', 'bP'],
+        [null, null, null, null, null, null, null, null],
+        [null, null, null, null, null, null, null, null],
+        [null, null, null, null, null, null, null, null],
+        [null, null, null, null, null, null, null, null],
+        ['wP', 'wP', 'wP', 'wP', 'wP', 'wP', 'wP', 'wP'],
+        ['wR', 'wN', 'wB', 'wQ', 'wK', 'wB', 'wN', 'wR']
+      ];
+    }
+
+    let boardState = getInitialBoard();
+    let currentTurn = 'w'; // 'w' pour Blancs, 'b' pour Noirs
+    let myColor = 'w';     // 'w' si hôte, 'b' si invité
+    let selectedSquare = null; // { row, col }
+    let validMovesCache = [];  // Liste des coordonnées valides [{row, col}]
+    let moveHistory = [];
+    let isConnected = false;
+
+    /* ==========================================================================
+       2. GESTION DU RÉSEAU PEERJS (WEBRTC SANS BACKEND DÉDIÉ)
+       ========================================================================== */
+    let peer = null;
+    let conn = null;
+    let isHost = true;
+    let targetPeerId = null;
+
+    // Analyse de l'URL pour déterminer le rôle
+    const urlParams = new URLSearchParams(window.location.search);
+    const hash = window.location.hash.replace('#', '');
+    targetPeerId = urlParams.get('join') || (hash.length > 3 ? hash : null);
+    isHost = !targetPeerId;
+
+    // Éléments du DOM
+    const statusBadge = document.getElementById('statusBadge');
+    const statusText = document.getElementById('statusText');
+    const myPeerIdDisplay = document.getElementById('myPeerIdDisplay');
+    const roleLabel = document.getElementById('roleLabel');
+    const channelStatus = document.getElementById('channelStatus');
+    const connectionOverlay = document.getElementById('connectionOverlay');
+    const overlayTitle = document.getElementById('overlayTitle');
+    const overlaySub = document.getElementById('overlaySub');
+    const shareLinkContainer = document.getElementById('shareLinkContainer');
+    const shareLinkInput = document.getElementById('shareLinkInput');
+    const copyLinkBtn = document.getElementById('copyLinkBtn');
+    const turnNotice = document.getElementById('turnNotice');
+    const playerColorBadge = document.getElementById('playerColorBadge');
+    const opponentColorBadge = document.getElementById('opponentColorBadge');
+    const opponentName = document.getElementById('opponentName');
+    const opponentAvatar = document.getElementById('opponentAvatar');
+    const chatInput = document.getElementById('chatInput');
+    const sendChatBtn = document.getElementById('sendChatBtn');
+    const chatMessages = document.getElementById('chatMessages');
+    const chatForm = document.getElementById('chatForm');
+    const alertBanner = document.getElementById('alertBanner');
+    const alertMessage = document.getElementById('alertMessage');
+    const resetGameBtn = document.getElementById('resetGameBtn');
+
+    function showAlert(msg) {
+      alertMessage.textContent = msg;
+      alertBanner.classList.remove('hidden');
+      setTimeout(() => alertBanner.classList.add('hidden'), 4000);
+    }
+
+    function updateStatus(text, type = 'waiting') {
+      statusText.textContent = text;
+      statusBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold ';
+      if (type === 'waiting') {
+        statusBadge.className += 'bg-amber-950/40 border-amber-800/60 text-amber-300';
+      } else if (type === 'connected') {
+        statusBadge.className += 'bg-emerald-950/40 border-emerald-800/60 text-emerald-300';
+      } else {
+        statusBadge.className += 'bg-rose-950/40 border-rose-800/60 text-rose-300';
+      }
+    }
+
+    // Initialisation de la machine PeerJS
+    function initPeerJS() {
+      // Sans paramètre, PeerJS utilise son infrastructure Cloud publique gratuite
+      peer = new Peer();
+
+      peer.on('open', (id) => {
+        myPeerIdDisplay.textContent = id;
+        
+        if (isHost) {
+          // L'hôte attend une connexion entrante
+          myColor = 'w';
+          roleLabel.textContent = 'Hôte (Joueur Blancs)';
+          playerColorBadge.textContent = 'Blancs (Vous jouez en 1er)';
+          opponentColorBadge.textContent = 'Noirs';
+
+          // Génération du lien de partage
+          const shareUrl = `${window.location.origin}${window.location.pathname}?join=${id}`;
+          shareLinkInput.value = shareUrl;
+
+          updateStatus('En attente du joueur adverse...', 'waiting');
+          channelStatus.textContent = 'Prêt / Écoute';
+          channelStatus.className = 'text-amber-400 font-medium';
+
+          // Écoute de l'adversaire
+          peer.on('connection', (incomingConn) => {
+            conn = incomingConn;
+            setupDataChannel();
+          });
+
+        } else {
+          // L'invité se connecte directement à l'ID de l'hôte
+          myColor = 'b';
+          roleLabel.textContent = 'Invité (Joueur Noirs)';
+          playerColorBadge.textContent = 'Noirs (Second joueur)';
+          opponentColorBadge.textContent = 'Blancs';
+          overlayTitle.textContent = 'Connexion à l\'hôte...';
+          overlaySub.textContent = 'Tentative de poignée de main WebRTC P2P directe...';
+          shareLinkContainer.classList.add('hidden');
+          updateStatus('Connexion en cours...', 'waiting');
+
+          conn = peer.connect(targetPeerId, { reliable: true });
+          setupDataChannel();
+        }
+      });
+
+      peer.on('error', (err) => {
+        console.error('Erreur PeerJS:', err);
+        updateStatus('Erreur de connexion', 'error');
+        channelStatus.textContent = 'Erreur: ' + err.type;
+        channelStatus.className = 'text-rose-400 font-medium';
+        showAlert('Erreur WebRTC: ' + err.type);
+      });
+    }
+
+    // Configuration des écouteurs sur le canal de données
+    function setupDataChannel() {
+      if (!conn) return;
+
+      conn.on('open', () => {
+        isConnected = true;
+        updateStatus('Connecté en direct (P2P)', 'connected');
+        channelStatus.textContent = 'Canal direct ouvert';
+        channelStatus.className = 'text-emerald-400 font-medium';
+
+        // Masquer l'écran d'attente
+        connectionOverlay.classList.add('hidden');
+        resetGameBtn.classList.remove('hidden');
+
+        opponentName.textContent = isHost ? 'Joueur Invité' : 'Joueur Hôte';
+        opponentAvatar.textContent = isHost ? 'N' : 'B';
+        opponentAvatar.className = 'w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-sm';
+
+        // Activer le chat
+        chatInput.disabled = false;
+        sendChatBtn.disabled = false;
+
+        showAlert('Connexion P2P directe établie avec succès !');
+        updateTurnDisplay();
+      });
+
+      // Réception des paquets envoyés par le pair
+      conn.on('data', (data) => {
+        handleIncomingData(data);
+      });
+
+      conn.on('close', () => {
+        isConnected = false;
+        updateStatus('Pair déconnecté', 'error');
+        channelStatus.textContent = 'Canal fermé';
+        channelStatus.className = 'text-rose-400 font-medium';
+        showAlert('Votre adversaire a quitté la session P2P.');
+      });
+    }
+
+    // Traitement des messages reçus
+    function handleIncomingData(data) {
+      if (!data || !data.type) return;
+
+      if (data.type === 'move') {
+        // Appliquer le coup reçu
+        executeMove(data.from.row, data.from.col, data.to.row, data.to.col, false);
+      } else if (data.type === 'chat') {
+        appendChatMessage('Adversaire', data.text, 'remote');
+      } else if (data.type === 'reset') {
+        resetLocalGame();
+        showAlert('La partie a été remise à zéro par votre adversaire.');
+      }
+    }
+
+    // Copier le lien d'invitation
+    copyLinkBtn.addEventListener('click', () => {
+      shareLinkInput.select();
+      try {
+        document.execCommand('copy');
+        copyLinkBtn.innerHTML = '<i class="fa-solid fa-check"></i> <span>Copié !</span>';
+        setTimeout(() => {
+          copyLinkBtn.innerHTML = '<i class="fa-regular fa-copy"></i> <span>Copier</span>';
+        }, 2000);
+      } catch (err) {
+        console.error('Erreur copie', err);
+      }
+    });
+
+    /* ==========================================================================
+       3. LOGIQUE ET AFFICHAGE DU JEU D'ÉCHECS
+       ========================================================================== */
+    const boardElement = document.getElementById('board');
+
+    // Génération du rendu graphique de l'échiquier
+    function renderBoard() {
+      boardElement.innerHTML = '';
+
+      // On inverse l'affichage si le joueur est Noir pour avoir sa perspective
+      const isFlipped = myColor === 'b';
+
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const row = isFlipped ? 7 - r : r;
+          const col = isFlipped ? 7 - c : c;
+
+          const isLight = (row + col) % 2 === 0;
+          const squareDiv = document.createElement('div');
+          
+          let bgClass = isLight ? 'bg-boardLight' : 'bg-boardDark';
+          
+          // Surbrillance case sélectionnée
+          if (selectedSquare && selectedSquare.row === row && selectedSquare.col === col) {
+            bgClass = 'bg-boardSelect';
+          }
+
+          squareDiv.className = `relative flex items-center justify-center text-4xl sm:text-5xl cursor-pointer square-hover transition-colors ${bgClass}`;
+          squareDiv.dataset.row = row;
+          squareDiv.dataset.col = col;
+
+          // Indicateur de déplacement valide
+          const isValidMoveTarget = validMovesCache.some(m => m.row === row && m.col === col);
+          if (isValidMoveTarget) {
+            const marker = document.createElement('div');
+            const targetPiece = boardState[row][col];
+            if (targetPiece) {
+              marker.className = 'absolute inset-0 border-4 border-amber-500/80 rounded-sm pointer-events-none';
+            } else {
+              marker.className = 'w-3.5 h-3.5 rounded-full bg-slate-900/40 pointer-events-none';
+            }
+            squareDiv.appendChild(marker);
+          }
+
+          // Pièce sur la case
+          const piece = boardState[row][col];
+          if (piece) {
+            const pieceSpan = document.createElement('span');
+            pieceSpan.textContent = PIECES[piece];
+            pieceSpan.className = `chess-piece ${piece.startsWith('w') ? 'text-white' : 'text-slate-950 font-bold'}`;
+            squareDiv.appendChild(pieceSpan);
+          }
+
+          // Clic sur la case
+          squareDiv.addEventListener('click', () => onSquareClick(row, col));
+          boardElement.appendChild(squareDiv);
+        }
+      }
+    }
+
+    // Gestion du clic joueur
+    function onSquareClick(row, col) {
+      if (!isConnected) {
+        showAlert('Attendez la connexion de l\'adversaire pour commencer à jouer.');
+        return;
+      }
+
+      if (currentTurn !== myColor) {
+        showAlert('C\'est au tour de votre adversaire.');
+        return;
+      }
+
+      const clickedPiece = boardState[row][col];
+
+      // Si aucune case n'est sélectionnée
+      if (!selectedSquare) {
+        if (clickedPiece && clickedPiece.startsWith(myColor)) {
+          selectedSquare = { row, col };
+          validMovesCache = computeSimpleMoves(row, col);
+          renderBoard();
+        }
+        return;
+      }
+
+      // Si le joueur clique sur une autre de ses propres pièces
+      if (clickedPiece && clickedPiece.startsWith(myColor)) {
+        selectedSquare = { row, col };
+        validMovesCache = computeSimpleMoves(row, col);
+        renderBoard();
+        return;
+      }
+
+      // Vérifier si le coup est autorisé
+      const isValid = validMovesCache.some(m => m.row === row && m.col === col);
+      if (isValid) {
+        const fromRow = selectedSquare.row;
+        const fromCol = selectedSquare.col;
+
+        // Exécution locale
+        executeMove(fromRow, fromCol, row, col, true);
+
+        // Transmission P2P directe via WebRTC
+        if (conn && conn.open) {
+          conn.send({
+            type: 'move',
+            from: { row: fromRow, col: fromCol },
+            to: { row, col }
+          });
+        }
+
+        selectedSquare = null;
+        validMovesCache = [];
+      } else {
+        selectedSquare = null;
+        validMovesCache = [];
+        renderBoard();
+      }
+    }
+
+    // Application d'un coup sur la matrice
+    function executeMove(fromR, fromC, toR, toC, isLocal) {
+      const piece = boardState[fromR][fromC];
+      const captured = boardState[toR][toC];
+
+      // Gestion promotion basique du pion en Reine
+      if (piece === 'wP' && toR === 0) {
+        boardState[toR][toC] = 'wQ';
+      } else if (piece === 'bP' && toR === 7) {
+        boardState[toR][toC] = 'bQ';
+      } else {
+        boardState[toR][toC] = piece;
+      }
+      boardState[fromR][fromC] = null;
+
+      // Notation simplifiée (ex: e2-e4)
+      const moveNotation = `${toChessCoord(fromR, fromC)} → ${toChessCoord(toR, toC)} ${captured ? '(' + PIECES[captured] + ')' : ''}`;
+      recordMove(moveNotation, piece);
+
+      // Changement de tour
+      currentTurn = currentTurn === 'w' ? 'b' : 'w';
+      renderBoard();
+      updateTurnDisplay();
+    }
+
+    function toChessCoord(r, c) {
+      const cols = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+      return `${cols[c]}${8 - r}`;
+    }
+
+    function updateTurnDisplay() {
+      const isMyTurn = currentTurn === myColor;
+      const turnLabel = currentTurn === 'w' ? 'Blancs' : 'Noirs';
+
+      if (!isConnected) {
+        turnNotice.textContent = 'En attente de connexion...';
+        turnNotice.className = 'mt-3 px-4 py-1.5 rounded-full bg-slate-800/80 border border-slate-700/60 text-xs font-medium text-slate-400';
+      } else if (isMyTurn) {
+        turnNotice.textContent = `À votre tour (${turnLabel})`;
+        turnNotice.className = 'mt-3 px-4 py-1.5 rounded-full bg-emerald-950/60 border border-emerald-700/60 text-xs font-semibold text-emerald-300 animate-pulse';
+      } else {
+        turnNotice.textContent = `Au tour de l'adversaire (${turnLabel})...`;
+        turnNotice.className = 'mt-3 px-4 py-1.5 rounded-full bg-slate-900 border border-slate-800 text-xs font-medium text-slate-400';
+      }
+    }
+
+    // Calcul de mouvements autorisés (règles de déplacements d'échecs basiques)
+    function computeSimpleMoves(row, col) {
+      const piece = boardState[row][col];
+      if (!piece) return [];
+      const color = piece[0];
+      const type = piece[1];
+      const moves = [];
+
+      const isInside = (r, c) => r >= 0 && r < 8 && c >= 0 && c < 8;
+
+      const addMoveIfValid = (r, c) => {
+        if (!isInside(r, c)) return false;
+        const target = boardState[r][c];
+        if (!target) {
+          moves.push({ row: r, col: c });
+          return true; // continue le rayon
+        }
+        if (target[0] !== color) {
+          moves.push({ row: r, col: c }); // prise
+        }
+        return false; // bloque le rayon
+      };
+
+      // 1. Pion
+      if (type === 'P') {
+        const dir = color === 'w' ? -1 : 1;
+        const startRow = color === 'w' ? 6 : 1;
+        // Avance simple
+        if (isInside(row + dir, col) && !boardState[row + dir][col]) {
+          moves.push({ row: row + dir, col });
+          // Avance double initiale
+          if (row === startRow && !boardState[row + 2 * dir][col]) {
+            moves.push({ row: row + 2 * dir, col });
+          }
+        }
+        // Prises en diagonale
+        [-1, 1].forEach(dc => {
+          const r = row + dir;
+          const c = col + dc;
+          if (isInside(r, c)) {
+            const target = boardState[r][c];
+            if (target && target[0] !== color) {
+              moves.push({ row: r, col: c });
+            }
+          }
+        });
+      }
+
+      // 2. Cavalier
+      if (type === 'N') {
+        const offsets = [
+          [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+          [1, -2], [1, 2], [2, -1], [2, 1]
+        ];
+        offsets.forEach(([dr, dc]) => {
+          const r = row + dr;
+          const c = col + dc;
+          if (isInside(r, c)) {
+            const target = boardState[r][c];
+            if (!target || target[0] !== color) moves.push({ row: r, col: c });
+          }
+        });
+      }
+
+      // 3. Tour & Dame (Rayons orthogonaux)
+      if (type === 'R' || type === 'Q') {
+        const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+        dirs.forEach(([dr, dc]) => {
+          let r = row + dr;
+          let c = col + dc;
+          while (addMoveIfValid(r, c)) {
+            r += dr;
+            c += dc;
+          }
+        });
+      }
+
+      // 4. Fou & Dame (Rayons diagonaux)
+      if (type === 'B' || type === 'Q') {
+        const dirs = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+        dirs.forEach(([dr, dc]) => {
+          let r = row + dr;
+          let c = col + dc;
+          while (addMoveIfValid(r, c)) {
+            r += dr;
+            c += dc;
+          }
+        });
+      }
+
+      // 5. Roi (1 case alentour)
+      if (type === 'K') {
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            const r = row + dr;
+            const c = col + dc;
+            if (isInside(r, c)) {
+              const target = boardState[r][c];
+              if (!target || target[0] !== color) moves.push({ row: r, col: c });
+            }
+          }
+        }
+      }
+
+      return moves;
+    }
+
+    // Historique des coups
+    const movesList = document.getElementById('movesList');
+    const moveCountBadge = document.getElementById('moveCountBadge');
+
+    function recordMove(notation, piece) {
+      moveHistory.push(notation);
+      moveCountBadge.textContent = `${moveHistory.length} coup${moveHistory.length > 1 ? 's' : ''}`;
+      
+      if (moveHistory.length === 1) {
+        movesList.innerHTML = '';
+      }
+
+      const row = document.createElement('div');
+      row.className = 'flex justify-between items-center py-0.5 border-b border-slate-800/60';
+      row.innerHTML = `
+        <span class="text-slate-400 font-semibold">${moveHistory.length}.</span>
+        <span class="text-slate-200">${PIECES[piece]} ${notation}</span>
+      `;
+      movesList.appendChild(row);
+      movesList.scrollTop = movesList.scrollHeight;
+    }
+
+    // Réinitialisation de la partie
+    function resetLocalGame() {
+      boardState = getInitialBoard();
+      currentTurn = 'w';
+      selectedSquare = null;
+      validMovesCache = [];
+      moveHistory = [];
+      movesList.innerHTML = '<div class="text-slate-500 italic text-[11px] text-center py-4">Nouvelle partie</div>';
+      moveCountBadge.textContent = '0 coups';
+      renderBoard();
+      updateTurnDisplay();
+    }
+
+    resetGameBtn.addEventListener('click', () => {
+      resetLocalGame();
+      if (conn && conn.open) {
+        conn.send({ type: 'reset' });
+      }
+      showAlert('Partie réinitialisée.');
+    });
+
+    /* ==========================================================================
+       4. MESSAGERIE INSTANTANÉE DIRECTE P2P
+       ========================================================================== */
+    function appendChatMessage(author, text, type = 'local') {
+      const msgDiv = document.createElement('div');
+      const isMe = type === 'local';
+      
+      msgDiv.className = `p-2 rounded-xl text-xs max-w-[85%] break-words ${
+        isMe 
+          ? 'ml-auto bg-indigo-600 text-white rounded-br-none' 
+          : 'mr-auto bg-slate-800 text-slate-200 rounded-bl-none border border-slate-700/60'
+      }`;
+      
+      msgDiv.innerHTML = `
+        <div class="text-[10px] font-bold opacity-75 mb-0.5">${author}</div>
+        <div>${escapeHtml(text)}</div>
+      `;
+      
+      chatMessages.appendChild(msgDiv);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+
+    function escapeHtml(string) {
+      const div = document.createElement('div');
+      div.textContent = string;
+      return div.innerHTML;
+    }
+
+    chatForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const message = chatInput.value.trim();
+      if (!message || !isConnected || !conn) return;
+
+      // Affichage local
+      appendChatMessage('Vous', message, 'local');
+
+      // Envoi direct via WebRTC
+      conn.send({
+        type: 'chat',
+        text: message
+      });
+
+      chatInput.value = '';
+    });
+
+    /* ==========================================================================
+       5. DÉMARRAGE DE L'APPLICATION
+       ========================================================================== */
+    window.onload = () => {
+      renderBoard();
+      initPeerJS();
+    };
+  </script>
+</body>
+</html>
